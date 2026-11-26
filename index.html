@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chỉ đường AR bằng mũi tên</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+  #overlay { position: absolute; left: 0; right: 0; top: 0; padding: 12px; display: none; text-align: center; pointer-events: none; }
+  #hint { display: inline-block; background: rgba(0,0,0,.65); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 16px; max-width: 90%; }
+  #reset { pointer-events: auto; display: block; margin: 8px auto 0; padding: 8px 18px; border: 0; border-radius: 20px;
+           background: #ff8c1e; color: #fff; font-weight: 700; font-size: 15px; }
+  #nosupport { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #fff; text-align: center; padding: 24px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="overlay">
+  <div id="hint"></div>
+  <button id="reset">Đặt lại</button>
+</div>
+<div id="nosupport">Thiết bị/trình duyệt này chưa hỗ trợ WebXR AR.<br>Hãy mở bằng Chrome trên điện thoại Android hỗ trợ ARCore.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+/* ================= CẤU HÌNH (sửa ở đây) ================= */
+// Lộ trình tính bằng mét, bắt đầu từ chỗ bạn đứng khi chạm đặt:
+//   f = đi thẳng về phía trước (hướng camera lúc chạm)
+//   r = sang bên phải (số âm = sang trái)
+// label = chữ hiện trên điểm đó.
+// Các số dưới đây chỉ là ví dụ: hãy đo quãng đường thật rồi thay vào.
+const ROUTE = [
+  { f: 10, r: 0,  label: 'Đi thẳng' },
+  { f: 10, r: 6,  label: 'Rẽ phải' },
+  { f: 10, r: 10, label: 'English Zone', final: true },
+];
+const REACH = 1.5;        // đến gần điểm này (mét) thì chuyển sang điểm kế tiếp
+const SPACING = 0.9;      // khoảng cách giữa các mũi tên trên sàn (mét)
+const COLOR = 0xff8c1e;   // màu mũi tên (cam)
+/* ========================================================= */
+
+const overlay = document.getElementById('overlay');
+const hint = document.getElementById('hint');
+const resetBtn = document.getElementById('reset');
+resetBtn.addEventListener('beforexrselect', e => e.preventDefault());
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 60);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+document.body.appendChild(ARButton.createButton(renderer, {
+  requiredFeatures: ['hit-test'],
+  optionalFeatures: ['dom-overlay'],
+  domOverlay: { root: overlay },
+}));
+if (!navigator.xr) document.getElementById('nosupport').style.display = 'flex';
+
+/* ---------- Hình mũi tên ---------- */
+// Mũi tên chữ V (chevron) nằm phẳng trên sàn, đầu mũi tên hướng về -Z
+const chevShape = new THREE.Shape();
+[[0, .30], [.35, -.05], [.35, -.28], [0, .02], [-.35, -.28], [-.35, -.05]]
+  .forEach(([x, y], i) => (i ? chevShape.lineTo(x, y) : chevShape.moveTo(x, y)));
+const chevGeo = new THREE.ShapeGeometry(chevShape).rotateX(-Math.PI / 2);
+
+// Mũi tên lớn bay lơ lửng chỉ hướng điểm kế tiếp (có viền trắng cho dễ thấy)
+const bigShape = new THREE.Shape();
+[[0, .5], [.3, .1], [.12, .1], [.12, -.4], [-.12, -.4], [-.12, .1], [-.3, .1]]
+  .forEach(([x, y], i) => (i ? bigShape.lineTo(x, y) : bigShape.moveTo(x, y)));
+const bigGeo = new THREE.ExtrudeGeometry(bigShape, { depth: 0.06, bevelEnabled: false }).rotateX(-Math.PI / 2);
+const bigArrow = new THREE.Group();
+const bigMain = new THREE.Mesh(bigGeo, new THREE.MeshBasicMaterial({ color: COLOR }));
+const bigEdge = new THREE.Mesh(bigGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }));
+bigEdge.scale.set(1.16, 0.9, 1.12); bigEdge.position.set(0, -0.01, 0.02);
+bigArrow.add(bigEdge, bigMain);
+bigArrow.scale.setScalar(0.45);
+bigArrow.visible = false;
+scene.add(bigArrow);
+
+/* ---------- Nhãn chữ ---------- */
+function makeLabel(text) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.strokeStyle = '#ff8c1e'; g.lineWidth = 6;
+  g.beginPath(); g.roundRect(6, 6, 500, 90, 45); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(236, 94); g.lineTo(256, 124); g.lineTo(276, 94); g.fill();
+  g.fillStyle = '#eb5f0f'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let size = 44; g.font = `bold ${size}px sans-serif`;
+  while (g.measureText(text).width > 450 && size > 20) { size -= 2; g.font = `bold ${size}px sans-serif`; }
+  g.fillText(text, 256, 52);
+  const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tx, transparent: true, depthTest: false }));
+  sp.scale.set(1.0, 0.25, 1);
+  return sp;
+}
+
+/* ---------- Vòng ngắm (hit-test) ---------- */
+const reticle = new THREE.Mesh(
+  new THREE.RingGeometry(0.12, 0.15, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+reticle.matrixAutoUpdate = false; reticle.visible = false;
+scene.add(reticle);
+
+/* ---------- Trạng thái ---------- */
+let state = 'placing';            // 'placing' -> 'guiding' -> 'arrived'
+let pathGroup = null;             // chứa mọi thứ của lộ trình
+let pts = [], wps = [], chevrons = [], markers = [], idx = 0, floorY = 0;
+let hitSource = null, hitRequested = false;
+const tmp = new THREE.Vector3(), camPos = new THREE.Vector3(), camDir = new THREE.Vector3();
+
+function setHint(text) { hint.textContent = text; }
+function placingHint() {
+  setHint('Đứng ở điểm xuất phát, quay mặt về hướng đi, hướng camera xuống sàn. Thấy vòng tròn thì chạm màn hình.');
+}
+function clearPath() {
+  if (pathGroup) { scene.remove(pathGroup); pathGroup = null; }
+  chevrons = []; markers = []; wps = []; pts = []; bigArrow.visible = false;
+}
+function resetAll() { clearPath(); state = 'placing'; idx = 0; placingHint(); }
+resetBtn.addEventListener('click', resetAll);
+placingHint();
+
+function buildPath(origin, F) {
+  clearPath();
+  pathGroup = new THREE.Group(); scene.add(pathGroup);
+  const R = new THREE.Vector3(-F.z, 0, F.x);                 // bên phải
+  pts = [origin.clone()];
+  ROUTE.forEach(w => pts.push(origin.clone().addScaledVector(F, w.f).addScaledVector(R, w.r)));
+  wps = pts.slice(1);
+
+  // mũi tên chữ V dọc từng đoạn đường
+  let count = 0;
+  for (let k = 0; k < wps.length; k++) {
+    const A = pts[k], Bp = pts[k + 1];
+    const d = new THREE.Vector3().subVectors(Bp, A); d.y = 0;
+    const L = d.length(); d.normalize();
+    const yaw = Math.atan2(-d.x, -d.z);
+    for (let s = 0.7; s < L - 0.4; s += SPACING) {
+      const m = new THREE.Mesh(chevGeo, new THREE.MeshBasicMaterial({ color: COLOR, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+      m.position.copy(A).addScaledVector(d, s); m.position.y = floorY + 0.01;
+      m.rotation.y = yaw;
+      m.scale.setScalar(0.9);
+      pathGroup.add(m);
+      chevrons.push({ m, k, s, n: count++, A, d });
+    }
+  }
+  // vòng tròn + nhãn tại mỗi điểm
+  ROUTE.forEach((w, i) => {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.35, 0.5, 40).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: COLOR, transparent: true, side: THREE.DoubleSide, depthWrite: false })
+    );
+    ring.position.copy(wps[i]); ring.position.y = floorY + 0.012;
+    const label = makeLabel(w.label);
+    label.position.copy(wps[i]); label.position.y = floorY + (w.final ? 1.6 : 1.3);
+    pathGroup.add(ring, label);
+    markers.push({ ring, label });
+  });
+}
+
+/* ---------- Chạm để đặt điểm xuất phát ---------- */
+const controller = renderer.xr.getController(0);
+controller.addEventListener('select', () => {
+  if (state !== 'placing' || !reticle.visible) return;
+  floorY = new THREE.Vector3().setFromMatrixPosition(reticle.matrix).y;
+  const cam = renderer.xr.getCamera();
+  camPos.setFromMatrixPosition(cam.matrixWorld);
+  cam.getWorldDirection(camDir); camDir.y = 0; camDir.normalize();
+  const origin = new THREE.Vector3(camPos.x, floorY, camPos.z);   // chỗ bạn đang đứng
+  buildPath(origin, camDir.clone());
+  idx = 0; state = 'guiding'; reticle.visible = false;
+});
+scene.add(controller);
+
+renderer.xr.addEventListener('sessionstart', () => { overlay.style.display = 'block'; resetAll(); });
+renderer.xr.addEventListener('sessionend', () => { overlay.style.display = 'none'; hitSource = null; hitRequested = false; resetAll(); });
+
+/* ---------- Vòng lặp ---------- */
+const clock = new THREE.Clock();
+renderer.setAnimationLoop((_, frame) => {
+  const t = clock.getElapsedTime();
+  if (frame) {
+    const session = renderer.xr.getSession();
+    const refSpace = renderer.xr.getReferenceSpace();
+    if (!hitRequested) {
+      hitRequested = true;
+      session.requestReferenceSpace('viewer').then(vs =>
+        session.requestHitTestSource({ space: vs }).then(src => (hitSource = src)));
+    }
+    if (state === 'placing' && hitSource) {
+      const hits = frame.getHitTestResults(hitSource);
+      if (hits.length) { reticle.visible = true; reticle.matrix.fromArray(hits[0].getPose(refSpace).transform.matrix); }
+      else reticle.visible = false;
+    }
+    if (state === 'guiding') updateGuide(t);
+    if (state === 'arrived') updateArrived(t);
+  }
+  renderer.render(scene, camera);
+});
+
+function updateGuide(t) {
+  camPos.setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+
+  // đã đến gần điểm kế tiếp chưa?
+  const target = wps[idx];
+  if (Math.hypot(camPos.x - target.x, camPos.z - target.z) < REACH) {
+    idx++;
+    if (idx >= wps.length) { state = 'arrived'; bigArrow.visible = false; setHint('Bạn đã đến nơi: ' + ROUTE[ROUTE.length - 1].label + '!'); return; }
+  }
+  const tg = wps[idx];
+
+  // đoạn đường hiện tại và vị trí người dùng trên đoạn đó
+  const A = idx === 0 ? pts[0] : wps[idx - 1];
+  const seg = new THREE.Vector3().subVectors(tg, A); seg.y = 0; seg.normalize();
+  const su = (camPos.x - A.x) * seg.x + (camPos.z - A.z) * seg.z;
+
+  // mũi tên trên sàn: ẩn đoạn đã đi qua, nhấp nháy chạy về phía trước
+  for (const c of chevrons) {
+    const show = c.k > idx || (c.k === idx && c.s > su - 0.3);
+    c.m.visible = show;
+    if (show) {
+      const w = 0.5 + 0.5 * Math.sin(2 * Math.PI * (t * 1.1 - c.n * 0.3));
+      c.m.material.opacity = 0.25 + 0.75 * w;
+    }
+  }
+  // chỉ hiện nhãn/vòng của điểm đang hướng tới
+  markers.forEach((mk, i) => {
+    const on = i === idx;
+    mk.ring.visible = i >= idx; mk.label.visible = on;
+    if (on) mk.ring.scale.setScalar(1 + 0.12 * Math.sin(t * 4));
+  });
+
+  // mũi tên lớn lơ lửng trước mặt, chỉ về điểm kế tiếp
+  renderer.xr.getCamera().getWorldDirection(camDir); camDir.y = 0; camDir.normalize();
+  bigArrow.visible = true;
+  bigArrow.position.set(camPos.x + camDir.x * 1.1, camPos.y - 0.45 + 0.03 * Math.sin(t * 4), camPos.z + camDir.z * 1.1);
+  const dx = tg.x - bigArrow.position.x, dz = tg.z - bigArrow.position.z;
+  bigArrow.rotation.y = Math.atan2(-dx, -dz);
+
+  // khoảng cách còn lại
+  let remain = Math.hypot(tg.x - camPos.x, tg.z - camPos.z);
+  for (let i = idx; i < wps.length - 1; i++) remain += wps[i].distanceTo(wps[i + 1]);
+  setHint(`${ROUTE[idx].label} · còn khoảng ${Math.round(remain)} m`);
+}
+
+function updateArrived(t) {
+  const last = markers[markers.length - 1];
+  last.label.visible = true; last.ring.visible = true;
+  last.ring.scale.setScalar(1 + 0.2 * Math.abs(Math.sin(t * 3)));
+  chevrons.forEach(c => (c.m.visible = false));
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
