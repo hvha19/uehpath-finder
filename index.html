@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chỉ đường AR bằng mũi tên</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
-  #overlay { position: absolute; left: 0; right: 0; top: 0; padding: 12px; display: none; text-align: center; pointer-events: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, sans-serif; }
+  #overlay { position: absolute; left: 0; right: 0; top: 0; bottom: 0; padding: 12px; text-align: center; pointer-events: none; }
+  #status { display: block; margin: 8px auto 0; max-width: 90%; font-size: 13px; color: #fff; background: rgba(0,0,0,.6); padding: 6px 10px; border-radius: 10px; word-break: break-word; }
   #hint { display: inline-block; background: rgba(0,0,0,.65); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 16px; max-width: 90%; }
   #reset { pointer-events: auto; display: block; margin: 8px auto 0; padding: 8px 18px; border: 0; border-radius: 20px;
            background: #ff8c1e; color: #fff; font-weight: 700; font-size: 15px; }
-  #nosupport { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #fff; text-align: center; padding: 24px; }
+  #nosupport { position: absolute; left: 0; right: 0; bottom: 120px; display: none; align-items: center; justify-content: center; color: #fff; text-align: center; padding: 24px; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -23,6 +24,7 @@
 <div id="overlay">
   <div id="hint"></div>
   <button id="reset">Đặt lại</button>
+  <div id="status">Đang kiểm tra thiết bị…</div>
 </div>
 <div id="nosupport">Thiết bị/trình duyệt này chưa hỗ trợ WebXR AR.<br>Hãy mở bằng Chrome trên điện thoại Android hỗ trợ ARCore.</div>
 
@@ -49,6 +51,16 @@ const COLOR = 0xff8c1e;   // màu mũi tên (cam)
 const overlay = document.getElementById('overlay');
 const hint = document.getElementById('hint');
 const resetBtn = document.getElementById('reset');
+const statusEl = document.getElementById('status');
+const logs = [];
+function log(msg) { logs.push(msg); statusEl.textContent = logs.slice(-3).join(' | '); }
+addEventListener('error', e => log('LỖI: ' + (e.message || e.error)));
+addEventListener('unhandledrejection', e => log('LỖI: ' + (e.reason && e.reason.message || e.reason)));
+if (navigator.xr) {
+  navigator.xr.isSessionSupported('immersive-ar')
+    .then(ok => log(ok ? 'Thiết bị hỗ trợ AR' : 'Thiết bị KHÔNG hỗ trợ AR (cần Chrome + ARCore)'))
+    .catch(err => log('Không kiểm tra được AR: ' + err.message));
+} else log('Trình duyệt không có WebXR (hãy mở bằng Chrome)');
 resetBtn.addEventListener('beforexrselect', e => e.preventDefault());
 
 const scene = new THREE.Scene();
@@ -183,8 +195,8 @@ controller.addEventListener('select', () => {
 });
 scene.add(controller);
 
-renderer.xr.addEventListener('sessionstart', () => { overlay.style.display = 'block'; resetAll(); });
-renderer.xr.addEventListener('sessionend', () => { overlay.style.display = 'none'; hitSource = null; hitRequested = false; resetAll(); });
+renderer.xr.addEventListener('sessionstart', () => { log('Phiên AR đã bắt đầu'); resetAll(); });
+renderer.xr.addEventListener('sessionend', () => { log('Phiên AR đã kết thúc'); hitSource = null; hitRequested = false; resetAll(); });
 
 /* ---------- Vòng lặp ---------- */
 const clock = new THREE.Clock();
@@ -196,11 +208,12 @@ renderer.setAnimationLoop((_, frame) => {
     if (!hitRequested) {
       hitRequested = true;
       session.requestReferenceSpace('viewer').then(vs =>
-        session.requestHitTestSource({ space: vs }).then(src => (hitSource = src)));
+        session.requestHitTestSource({ space: vs }).then(src => { hitSource = src; log('Sẵn sàng quét sàn'); }))
+        .catch(err => log('Lỗi hit-test: ' + err.message));
     }
     if (state === 'placing' && hitSource) {
       const hits = frame.getHitTestResults(hitSource);
-      if (hits.length) { reticle.visible = true; reticle.matrix.fromArray(hits[0].getPose(refSpace).transform.matrix); }
+      if (hits.length) { if (!reticle.visible) log('Đã thấy mặt sàn'); reticle.visible = true; reticle.matrix.fromArray(hits[0].getPose(refSpace).transform.matrix); }
       else reticle.visible = false;
     }
     if (state === 'guiding') updateGuide(t);
